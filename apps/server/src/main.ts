@@ -10,6 +10,7 @@ import { builtinPlugins } from "@bambao/builtin-plugins";
 import { DEFAULT_LAN_PORT, isShareIdentity, isShareToken, BambaoHost } from "@bambao/core";
 import { AppError, type ClientFrame, encodeBinaryFrame, encodeError, type Identity, type NetworkPatch, type NetworkStatus, PROTOCOL_VERSION, type RuntimeEnv, type ServerFrame, type ShareGrantView, type WebAccessPatch, type WebAccessView } from "@bambao/protocol";
 import { WebSocket } from "ws";
+import { watchGuestDns } from "./guest-dns.ts";
 import {
 	type Access,
 	accessFor,
@@ -707,6 +708,9 @@ wss.on("connection", (ws: WebSocket, req: IncomingMessage, kind: Kind, shareOnly
 		if (stall >= STALL_LOG_MS) console.error(`[prometheus] 主线程卡顿 ${stall}ms（此期间所有连接无响应）`);
 	}, TICK_MS).unref();
 }
+
+// Android local mode: keep the PRoot guest's resolver in step with the phone's current network (Wi-Fi ⇄ mobile data).
+watchGuestDns();
 
 // A stray error from a plugin or an agent must not take the whole server (and every connection) down.
 process.on("uncaughtException", (err) => console.error("[prometheus] uncaughtException", err));
