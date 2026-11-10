@@ -21,7 +21,7 @@ import { usePrefs } from "../lib/prefs.ts";
 import { onlySupported } from "../lib/parity.ts";
 import { deleteMessage, editMessage, fetchToolResult, forkMessage, openChangesTab, openFile, pluginActive, pluginCall, retryMessage, type ToolRun, toast, useStore } from "../lib/store.ts";
 import { advanceFreshTracker, createFreshTracker } from "../lib/freshMessages.ts";
-import { assistantTurnLive, ponderingGate, showsPondering, showsThinkingStatus, turnPresentation } from "../lib/turnLive.ts";
+import { assistantTurnLive, lastErrorAt, ponderingGate, showsPondering, showsThinkingStatus, turnPresentation } from "../lib/turnLive.ts";
 import { ImageStrip } from "./ImageStrip.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { DelegationCard, delegationOf } from "./DelegationCard.tsx";
@@ -733,6 +733,7 @@ function AssistantBlock({
 	results,
 	mode = "all",
 	finalAt = -1,
+	showError = true,
 }: {
 	message: AssistantMessage;
 	live: boolean;
@@ -740,6 +741,8 @@ function AssistantBlock({
 	results: Map<string, ToolResultMessage>;
 	mode?: BlockMode;
 	finalAt?: number;
+	/** False for an attempt whose error is already shown by a later message of the same turn. */
+	showError?: boolean;
 }) {
 	const t = useT(M);
 	const detailed = usePrefs((p) => p.showThinking);
@@ -813,6 +816,10 @@ function AssistantBlock({
 		// A list of tool calls folds as soon as anything follows it (the agent has moved on to say or do something else).
 		return out.map((node, i) => (isValidElement(node) && node.type === ToolGroup && i < out.length - 1 ? cloneElement(node as React.ReactElement<{ followed?: boolean }>, { followed: true }) : node));
 	};
+	const errorBox = mode !== "steps" && showError && message.stopReason === "error" && Boolean(message.errorMessage);
+	const stopped = mode !== "steps" && message.stopReason === "aborted";
+	// Nothing left to draw once its error box was folded away - and an empty block would still add a flex gap.
+	if (message.content.length === 0 && !errorBox && !stopped && !live) return null;
 	const nodes = renderBlocks();
 	// A live list of commands at the tail already says "thinking" on its own summary row; a second line under it would repeat it.
 	const tail = nodes[nodes.length - 1];
@@ -822,10 +829,10 @@ function AssistantBlock({
 			{nodes}
 			{/* Also while the model thinks out of sight (the calm view hides thinking), so the reply never sits there unchanged. */}
 			{showsPondering(message.content, live, detailed) && !groupSaysThinking && <Pondering />}
-			{mode !== "steps" && message.stopReason === "error" && message.errorMessage && (
+			{errorBox && (
 				<div className="rounded-lg border border-rose-400/25 bg-rose-400/8 px-3 py-2 min-w-0 text-sm break-words whitespace-pre-wrap text-rose-400 [overflow-wrap:anywhere]">{message.errorMessage}</div>
 			)}
-			{mode !== "steps" && message.stopReason === "aborted" && <div className="text-xs text-ink-500">{t("aborted")}</div>}
+			{stopped && <div className="text-xs text-ink-500">{t("aborted")}</div>}
 		</div>
 	);
 }
@@ -1020,6 +1027,10 @@ function TurnBody({
 	// Tidy rows belong to the calm view (mockup A1). They open the turn, right under the prompt: a tidy is housekeeping
 	// before the reply goes on, and a fixed spot keeps it from jumping when the steps fold at the end.
 	const tidyRows = detailed ? null : tidies.map((tidy) => <FreehandTidyRow key={tidy.id} tidy={tidy} />);
+	// A turn that keeps failing (a 429 storm retries six times) writes one assistant message per attempt, each
+	// carrying the same error. Only the last one keeps its box, so a new failure replaces the one before it
+	// instead of stacking up a screenful of identical red frames.
+	const failedAt = lastErrorAt(group.map((g) => g.message));
 	const render = (mode: BlockMode) =>
 		// In "final" mode only the message that holds the answer is shown; the others would be empty boxes that each add a flex gap.
 		(mode === "final" ? group.slice(finalMessage, finalMessage + 1) : group).map((g, gi) => {
@@ -1033,6 +1044,7 @@ function TurnBody({
 					results={results}
 					mode={mode}
 					finalAt={groupIndex === finalMessage ? finalAt : -1}
+					showError={groupIndex === failedAt}
 				/>
 			);
 		});
