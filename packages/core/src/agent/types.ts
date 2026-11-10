@@ -203,6 +203,8 @@ export interface RuntimeSession {
 	setContextMode?(mode: ContextMode): Promise<void>;
 	/** What FreeHand did in this chat; null when it never ran in FreeHand. Absent on runtimes without FreeHand. */
 	freehandReport?(): FreehandReport | null;
+	/** PI's own retry loop, read per attempt; runtimes without one ignore it. */
+	setRetryEnabled?(enabled: boolean): void;
 	/** Re-read tools and extensions after a plugin install or mode change. */
 	refreshTools(): Promise<void>;
 

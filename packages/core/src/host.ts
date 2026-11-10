@@ -195,6 +195,14 @@ const MAX_PAGE_BYTES = 1024 * 1024;
 
 /** Prefer whole turns up to the soft budget. Split oversized turns at message boundaries,
  * always returning at least one message when history remains, even if it alone exceeds the cap. */
+/**
+ * Messages a conversation counts as its own. A failed attempt is one the model retried, not something either side
+ * said, so it stays out: a rate-limited turn would otherwise add a dozen "messages" to the sidebar that nobody typed.
+ */
+export function countedMessages(messages: readonly ChatMessage[]): number {
+	return messages.filter((m) => !(m.role === "assistant" && m.stopReason === "error")).length;
+}
+
 export function tailPage(messages: readonly ChatMessage[], end: number, turns: number, budget = PAGE_BYTES): { messages: ChatMessage[]; offset: number } {
 	const newestFirst: ChatMessage[] = [];
 	let bytes = 2; // JSON array brackets
@@ -721,7 +729,7 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 		const ref = live.session.ref();
 		if (ref.runtime === "pi") return;
 		const state = live.session.snapshotState();
-		this.index.patch(id, { name: state.name, modified: new Date().toISOString(), messageCount: state.messages.length, firstMessage: titleWithoutNote(firstUserText(state.messages)).slice(0, 200) });
+		this.index.patch(id, { name: state.name, modified: new Date().toISOString(), messageCount: countedMessages(state.messages), firstMessage: titleWithoutNote(firstUserText(state.messages)).slice(0, 200) });
 	}
 
 	/** A chat gets a written title once: before its first message, and only if nobody named it. */
@@ -1387,7 +1395,7 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 				cwd: state.cwd,
 				created: now,
 				modified: now,
-				messageCount: state.messages.length,
+				messageCount: countedMessages(state.messages),
 				firstMessage: titleWithoutNote(firstUserText(state.messages)).slice(0, 200),
 				live: true,
 				running: true,
@@ -1425,20 +1433,25 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 			return mark ? { ...s, unread: mark } : s;
 		};
 		return [...external, ...infos
-			.map((info) => ({
-				id: info.ref.id,
-				name: info.name,
-				cwd: info.cwd,
-				created: info.created,
-				modified: info.modified,
-				messageCount: info.messageCount,
-				firstMessage: titleWithoutNote(imageOnlyTitle(info.firstMessage, info.messageCount)).slice(0, 200),
-				live: this.live.has(info.ref.id),
-				running: this.live.get(info.ref.id)?.session.isStreaming ?? false,
-				archived: archived.has(info.ref.id),
-				workspaceId: info.cwd ? workspaceId(this.worktrees.rootOf(info.cwd)) : "",
-				...this.worktreeField(info.ref.id),
-			})), ...unsaved]
+			.map((info) => {
+				// PI counts every attempt in its own summary, retries included; an open chat can be asked to count properly.
+				const live = this.live.get(info.ref.id);
+				const count = live ? countedMessages(live.session.snapshotState().messages) : info.messageCount;
+				return {
+					id: info.ref.id,
+					name: info.name,
+					cwd: info.cwd,
+					created: info.created,
+					modified: info.modified,
+					messageCount: count,
+					firstMessage: titleWithoutNote(imageOnlyTitle(info.firstMessage, count)).slice(0, 200),
+					live: Boolean(live),
+					running: live?.session.isStreaming ?? false,
+					archived: archived.has(info.ref.id),
+					workspaceId: info.cwd ? workspaceId(this.worktrees.rootOf(info.cwd)) : "",
+					...this.worktreeField(info.ref.id),
+				};
+			}), ...unsaved]
 			.map(marked)
 			.sort((a, b) => b.modified.localeCompare(a.modified));
 	}
@@ -1780,7 +1793,26 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 	}
 
 	private hostSettings(): HostSettings {
-		return { autoCompaction: this.autoCompaction(), workspaceRoot: this.workspaceRoot(), defaultAgent: this.defaultAgent(), defaultPermission: this.defaultPermission(), defaultThinking: this.defaultThinking(), goalTurns: this.runtime.config.get().goalTurns || GOAL_DEFAULT_TURNS, compactPercent: this.compactPercent(), worktreeMode: this.worktreeMode(), worktreeDefault: this.runtime.config.get().worktreeDefault, worktreeStrategy: this.worktreeStrategy(), worktreeAutoPull: this.runtime.config.get().worktreeAutoPull, recycleDays: this.runtime.config.get().recycleDays, defaultContextMode: this.runtime.config.get().defaultContextMode === "freehand" ? "freehand" : "auto", defaultModels: this.runtime.config.get().defaultModels };
+		return {
+			autoCompaction: this.autoCompaction(),
+			retryEnabled: this.pi?.retryEnabled() ?? true,
+			retryExtension: this.pi?.retryExtension() ?? false,
+			retryIntervalMs: this.runtime.config.get().retryIntervalMs,
+			retryJitterPercent: this.runtime.config.get().retryJitterPercent,
+			workspaceRoot: this.workspaceRoot(),
+			defaultAgent: this.defaultAgent(),
+			defaultPermission: this.defaultPermission(),
+			defaultThinking: this.defaultThinking(),
+			goalTurns: this.runtime.config.get().goalTurns || GOAL_DEFAULT_TURNS,
+			compactPercent: this.compactPercent(),
+			worktreeMode: this.worktreeMode(),
+			worktreeDefault: this.runtime.config.get().worktreeDefault,
+			worktreeStrategy: this.worktreeStrategy(),
+			worktreeAutoPull: this.runtime.config.get().worktreeAutoPull,
+			recycleDays: this.runtime.config.get().recycleDays,
+			defaultContextMode: this.runtime.config.get().defaultContextMode === "freehand" ? "freehand" : "auto",
+			defaultModels: this.runtime.config.get().defaultModels,
+		};
 	}
 
 	/** The permission mode new chats start in; unknown values (a hand-edited config) fall back to asking first. */
@@ -2083,7 +2115,7 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 		},
 
 		"settings.get": () => this.hostSettings(),
-		"settings.set": async ({ defaultModels, autoCompaction, workspaceRoot, defaultAgent, defaultPermission, defaultThinking, goalTurns, compactPercent, defaultContextMode, worktreeMode, worktreeDefault, worktreeStrategy, worktreeAutoPull, recycleDays }) => {
+		"settings.set": async ({ defaultModels, autoCompaction, retryEnabled, retryExtension, retryIntervalMs, retryJitterPercent, workspaceRoot, defaultAgent, defaultPermission, defaultThinking, goalTurns, compactPercent, defaultContextMode, worktreeMode, worktreeDefault, worktreeStrategy, worktreeAutoPull, recycleDays }) => {
 			if (typeof autoCompaction === "boolean") {
 				// Bambao's config is the source for every runtime; PI's settings.json mirrors it for the TUI.
 				await this.runtime.config.setAutoCompaction(autoCompaction);
@@ -2091,6 +2123,15 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 				// Live sessions cache their own SettingsManager.
 				for (const { session } of this.live.values()) session.setAutoCompaction?.(autoCompaction);
 			}
+			if (typeof retryEnabled === "boolean") {
+				await this.pi?.setRetryEnabled(retryEnabled);
+				for (const { session } of this.live.values()) session.setRetryEnabled?.(retryEnabled);
+			}
+			// The retry extension reads this setting on every event, so running sessions pick the change up as well.
+			if (typeof retryExtension === "boolean") await this.pi?.setRetryExtension(retryExtension);
+			// Pacing is read per attempt too; a value out of range is clamped rather than rejected.
+			if (typeof retryIntervalMs === "number") await this.runtime.config.setRetryIntervalMs(retryIntervalMs);
+			if (typeof retryJitterPercent === "number") await this.runtime.config.setRetryJitterPercent(retryJitterPercent);
 			if (typeof workspaceRoot === "string") {
 				const next = workspaceRoot.trim();
 				if (next && (!existsSync(next) || !statSync(next).isDirectory())) throw new AppError("dirNotFound", { dir: next });
