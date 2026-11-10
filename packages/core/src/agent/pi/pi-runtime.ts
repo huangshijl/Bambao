@@ -29,6 +29,8 @@ import { SessionScanner } from "./session-scan.ts";
 import { DEFAULT_COMPACT_PERCENT } from "./compaction.ts";
 import { FreehandController } from "./freehand-extension.ts";
 import { raiseRetryBudget } from "./retry.ts";
+import { apiErrorRetryExtension } from "./api-error-retry.ts";
+import { clampRetryInterval, clampRetryJitter, type RetryTuning } from "./retry-tuning.ts";
 import { PiRuntimeSession } from "./pi-session.ts";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { readQuota, readQuotaWithToken, tokenOf } from "./subscription-quota.ts";
@@ -351,6 +353,31 @@ export class PiRuntime implements AgentRuntime {
 		await this.settings().flush();
 	}
 
+	/** PI's own retry loop, shared with the TUI through PI's settings.json. */
+	retryEnabled(): boolean {
+		return this.settings().getRetryEnabled();
+	}
+
+	async setRetryEnabled(enabled: boolean): Promise<void> {
+		this.settings().setRetryEnabled(enabled);
+		await this.settings().flush();
+	}
+
+	/** The app's own retry loop (see api-error-retry.ts). */
+	retryExtension(): boolean {
+		return this.runtime.config.get().retryExtension === true;
+	}
+
+	async setRetryExtension(enabled: boolean): Promise<void> {
+		await this.runtime.config.setRetryExtension(enabled);
+	}
+
+	/** Pacing of the app's own retry loop, read from the app's config (PI's settings.json only holds the switch). */
+	retryTuning(): RetryTuning {
+		const config = this.runtime.config.get();
+		return { intervalMs: clampRetryInterval(config.retryIntervalMs), jitterPercent: clampRetryJitter(config.retryJitterPercent) };
+	}
+
 	// ---------- sessions ----------
 
 	private readonly discovery = new Map<string, { at: number; value: unknown }>();
@@ -434,7 +461,17 @@ export class PiRuntime implements AgentRuntime {
 			cwd,
 			agentDir: this.agentDir,
 			// PI's own built-ins (MCP client, codemode, tool search) come first, as in the TUI.
-			extensionFactories: [...builtInExtensions, oversizedImageGuard as never, this.runtime.dynamicExtension(), pluginBuilderExtension(this.runtime.plugins), gate.extension(), ...(subagents ? [subagents.extension()] : []), ...own],
+			extensionFactories: [
+				...builtInExtensions,
+				oversizedImageGuard as never,
+				this.runtime.dynamicExtension(),
+				pluginBuilderExtension(this.runtime.plugins),
+				gate.extension(),
+				// The retry extension is always registered and gates itself on the live setting, so flipping the switch needs no reload.
+				{ name: "api-error-retry", factory: apiErrorRetryExtension(() => this.retryExtension(), () => this.retryTuning()) },
+				...(subagents ? [subagents.extension()] : []),
+				...own,
+			],
 			// The app has its own `subagent` tool; the pi-subagents package would register a second one under the same name.
 			extensionsOverride: (base) => ({ ...base, extensions: base.extensions.filter((x) => !/pi-subagents/i.test(`${x.path} ${x.resolvedPath}`)) }),
 		});
