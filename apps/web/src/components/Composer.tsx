@@ -1,5 +1,5 @@
-import { createPortal } from "react-dom";
 import clsx from "clsx";
+import { createPortal } from "react-dom";
 import { sessionSpace } from "../lib/spaces.ts";
 import { ArrowUp, Brain, Check, ChevronDown, CornerDownRight, File as FileIcon, FileText, Folder as FolderIcon, ListEnd, Maximize2, Pencil, Plus, Search, Square, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -290,7 +290,7 @@ function ModelPicker({ end = false, compact = false }: { end?: boolean; compact?
 	const effortLit = (effortList as ThinkingLevel[]).indexOf(effortLevel) + 1;
 
 	return (
-		<div ref={ref} className="min-w-0 max-w-full md:relative md:max-w-80">
+		<div ref={ref} className="relative min-w-0 max-w-full md:max-w-80">
 			<button
 				type="button"
 				disabled={locked}
@@ -631,7 +631,7 @@ function EffortPicker() {
 	const lit = steps.indexOf(level) + 1;
 
 	return (
-		<div ref={ref} className="shrink-0 md:relative">
+		<div ref={ref} className="relative shrink-0">
 			<button
 				type="button"
 				disabled={locked}
@@ -644,9 +644,9 @@ function EffortPicker() {
 				<span className="@max-[40rem]:hidden">{t(level)}</span>
 			</button>
 			{open && (
-				<div className="absolute bottom-full left-3 right-3 z-40 mb-2 md:right-0 md:left-auto md:w-80 animate-rise rounded-xl border border-ink-700 bg-pop px-4 pt-3.5 pb-3 sheen">
+				<FloatingMenu anchor={ref} width={320} align="end" onClose={() => setOpen(false)} className="rounded-xl border-ink-700 px-4 pt-3.5 pb-3">
 					<EffortSlider />
-				</div>
+				</FloatingMenu>
 			)}
 		</div>
 	);
