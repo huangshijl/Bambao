@@ -1629,6 +1629,7 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 			defaultAgent: this.defaultAgent(),
 			defaultPermission: this.defaultPermission(),
 			defaultThinking: this.defaultThinking(),
+			thinkingByModel: this.runtime.config.get().thinkingByModel ?? {},
 			goalTurns: this.runtime.config.get().goalTurns || GOAL_DEFAULT_TURNS,
 			compactPercent: this.compactPercent(),
 			worktreeMode: this.worktreeMode(),
@@ -1657,6 +1658,21 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 	private defaultThinking(): ThinkingLevel | undefined {
 		const level = this.runtime.config.get().defaultThinking?.trim();
 		return THINKING_LEVELS.find((l) => l === level);
+	}
+
+	/**
+	 * Thinking level a new chat in `dir` starts with for `model`: the project's own entry, then the global one,
+	 * then the configured default. `undefined` keeps whatever the model itself starts at.
+	 */
+	private async thinkingFor(dir: string, model?: { provider: string; id: string }): Promise<ThinkingLevel | undefined> {
+		if (model) {
+			const key = `${model.provider}/${model.id}`;
+			const project = (await this.workspaces.list()).find((w) => normalizeDir(w.path) === normalizeDir(dir))?.thinkingByModel?.[key];
+			if (project) return project;
+			const global = this.runtime.config.get().thinkingByModel?.[key];
+			if (global) return global;
+		}
+		return this.defaultThinking();
 	}
 
 	/** The agent new chats start with; falls back to PI when the configured one was deleted or hidden. */
@@ -1735,8 +1751,9 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 				const own = live.session.snapshotState().model;
 				if (preset && (own?.provider !== preset.provider || own.id !== preset.id)) await live.session.setModel(preset).catch(() => undefined);
 			}
-			// The configured starting level, if this model offers it; otherwise keep the model's own default.
-			const wanted = this.defaultThinking();
+			// The configured starting level for this model (project, then global, then default), if the model
+			// offers it; otherwise keep the model's own default.
+			const wanted = await this.thinkingFor(dir, live.session.snapshotState().model ?? model);
 			if (wanted && live.session.snapshotState().availableThinkingLevels.includes(wanted)) await live.session.setThinking(wanted);
 			this.listener.sessionsChanged();
 			return this.snapshot(live);
@@ -1884,6 +1901,13 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 			this.listener.sessionsChanged();
 			return null;
 		},
+		"workspace.setThinking": async ({ id, model, level }) => {
+			if (typeof model !== "string" || !/^[^/\s]+\/[^/\s]+$/.test(model)) throw new AppError("modelNotFound", { provider: "", id: String(model) });
+			if (level !== null && !THINKING_LEVELS.includes(level as ThinkingLevel)) throw new AppError("generic");
+			const w = await this.workspaces.setThinking(id, model, (level as ThinkingLevel | null) ?? null);
+			this.listener.sessionsChanged();
+			return w;
+		},
 		"workspace.setWorktree": async ({ id, mode }) => {
 			if (!["inherit", "off", "on"].includes(mode)) throw new AppError("generic");
 			const w = await this.workspaces.setWorktree(id, mode);
@@ -1950,7 +1974,7 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 		},
 
 		"settings.get": () => this.hostSettings(),
-		"settings.set": async ({ defaultModels, autoCompaction, retryEnabled, retryExtension, retryIntervalMs, retryJitterPercent, workspaceRoot, defaultAgent, defaultPermission, defaultThinking, goalTurns, compactPercent, defaultContextMode, worktreeMode, worktreeDefault, worktreeStrategy, worktreeAutoPull, recycleDays }) => {
+		"settings.set": async ({ defaultModels, autoCompaction, retryEnabled, retryExtension, retryIntervalMs, retryJitterPercent, workspaceRoot, defaultAgent, defaultPermission, defaultThinking, thinkingByModel, goalTurns, compactPercent, defaultContextMode, worktreeMode, worktreeDefault, worktreeStrategy, worktreeAutoPull, recycleDays }) => {
 			if (typeof autoCompaction === "boolean") {
 				// Bambao's config is the source for every runtime; PI's settings.json mirrors it for the TUI.
 				await this.runtime.config.setAutoCompaction(autoCompaction);
@@ -2000,6 +2024,9 @@ ${extras.map((p) => `- ${p}`).join("\n")}` }, guidelines: [] } };
 				if (next && !THINKING_LEVELS.includes(next as ThinkingLevel)) throw new AppError("generic");
 				await this.runtime.config.setDefaultThinking(next);
 			}
+			// Per-model levels: an unknown key or level (an older client, a hand-edited file) is dropped, and an
+			// empty object goes back to "every model follows the default".
+			if (thinkingByModel !== undefined) await this.runtime.config.setThinkingByModel(thinkingByModel);
 			if (typeof goalTurns === "number") await this.runtime.config.setGoalTurns(Math.min(GOAL_MAX_TURNS, goalTurns));
 			return this.hostSettings();
 		},
