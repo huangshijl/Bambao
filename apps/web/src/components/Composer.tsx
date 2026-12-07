@@ -16,12 +16,13 @@ import { inputAt, rememberInput } from "../lib/inputHistory.ts";
 import { loadDraft, NEW_CHAT_DRAFT, newChatDraft, saveDraft, switchDraft } from "../lib/drafts.ts";
 import { aliasKey, type SendMode, setPrefs, usePrefs } from "../lib/prefs.ts";
 import { useChoiceFor } from "../lib/choice.ts";
-import { abortRun, openAskTab, openSettings, pluginCall, sendPrompt, setGoalCompose, setGoalObjective, setModel, setPermissionMode, setThinking, toast, useSessionPick, useSpace, useStore, materializeWorkspace } from "../lib/store.ts";
+import { abortRun, openAskTab, openSettings, pluginCall, rememberThinking, sendPrompt, setGoalCompose, setGoalObjective, setModel, setPermissionMode, setThinking, toast, useSessionPick, useSpace, useStore, materializeWorkspace } from "../lib/store.ts";
 import { DefaultModelTag } from "./DefaultModelNote.tsx";
 import { credentialKey, deviceTag, groupModels } from "../lib/device-models.ts";
 import { sendAsk } from "../lib/ask.ts";
 import { BACK_LAYER, useBackLayer } from "../lib/back.ts";
 import { useIsMobile, useVisualViewport } from "../lib/viewport.ts";
+import { samePath } from "../lib/spaces.ts";
 import { ComposerSheet, isSheetSendChord } from "./ComposerSheet.tsx";
 import { ContextLine, ContextMeter } from "./ContextMeter.tsx";
 import { PickerPanel } from "./PickerPanel.tsx";
@@ -78,6 +79,12 @@ const M = defineMessages({
 		vision: "视觉",
 		effort: "思考力度",
 		effortHint: "越高越深入，但更慢、更耗 token",
+		remember: "记住为",
+		rememberDefault: "默认",
+		rememberGlobal: "全局",
+		rememberProject: "本项目",
+		rememberHint: "「全局」或「本项目」会让这个模型在以后的新对话里自动回到该等级；「默认」则不记忆，按设置里的默认来。",
+		rememberNoProject: "先在输入框上方选一个项目，才能记住到本项目",
 		off: "关闭",
 		minimal: "极简",
 		low: "低",
@@ -142,6 +149,12 @@ const M = defineMessages({
 		vision: "vision",
 		effort: "Thinking effort",
 		effortHint: "Higher is deeper but slower and uses more tokens",
+		remember: "Remember as",
+		rememberDefault: "Default",
+		rememberGlobal: "Global",
+		rememberProject: "This project",
+		rememberHint: "Global or This project makes this model start at that level in new chats; Default forgets it and follows the setting.",
+		rememberNoProject: "Pick a project above the composer first to remember it for this project",
 		off: "Off",
 		minimal: "Minimal",
 		low: "Low",
@@ -284,7 +297,7 @@ function ModelPicker({ end = false, compact = false }: { end?: boolean; compact?
 	const label = current ? ((current && aliases[aliasKey(current.provider, current.id)]) || info?.name || current.id) : t("pickModel");
 	const channel = current ? groupName(current.provider) : "";
 	// Thinking effort lives in this popover; the bars on the button show the current level.
-	const { levels: effortLevels, level: effortLevel } = useEffort();
+	const { levels: effortLevels, level: effortLevel } = useEffortState();
 	const effortList = effortLevels.filter((l) => l !== "off");
 	const effortSteps = effortLevels.length > 1 ? effortList.length : 0;
 	const effortLit = (effortList as ThinkingLevel[]).indexOf(effortLevel) + 1;
@@ -541,23 +554,36 @@ function EffortBars({ value, total }: { value: number; total: number }) {
 // Selectors must return a stable reference: a fresh [] per call makes zustand re-render forever.
 const NO_LEVELS: ThinkingLevel[] = [];
 
+type RememberScope = "global" | "workspace" | "default";
+
 /**
- * The thinking level on offer and the one chosen. An open chat answers for itself; a new chat that has no session yet
- * offers what its model (else its agent) supports and keeps the pick until the chat is made.
+ * Effort state for the model popover, the compact picker and the expanded editor. An open chat answers for itself; a
+ * new chat that has no session yet offers what its model (else its agent) supports, starts at what this model
+ * remembers (per-project entry, then per-model global entry, then the setting) and keeps the pick until it is made.
  */
-function useEffort(): { levels: ThinkingLevel[]; level: ThinkingLevel } {
-	const sessionLevels = useStore((s) => s.session?.availableThinkingLevels);
-	const sessionLevel = useStore((s) => s.session?.thinkingLevel);
-	const hasSession = useStore((s) => !!s.session);
+function useEffortState() {
+	const session = useStore((s) => s.session);
 	const draftModel = useStore((s) => s.draftModel);
 	const draftThinking = useStore((s) => s.draftThinking);
 	const models = useStore((s) => s.models);
 	const runtimes = useStore((s) => s.runtimes);
 	const agent = useStore((s) => s.draftAgentId);
-	const preferred = useStore((s) => s.hostSettings?.defaultThinking);
+	const host = useStore((s) => s.hostSettings);
 	const gateways = useStore((s) => s.gateways);
+	const workspaces = useStore((s) => s.workspaces);
+	const draftWorkspace = useStore((s) => s.draftWorkspace);
+	const pendingWorkspace = useStore((s) => s.pendingWorkspace);
+	const model = session?.model ?? draftModel;
+	const key = model ? `${model.provider}/${model.id}` : "";
+	const ws = session
+		? workspaces.find((w) => w.id === session.workspaceId)
+		: [draftWorkspace, pendingWorkspace].filter((x): x is string => !!x).map((x) => workspaces.find((w) => samePath(w.path, x))).find(Boolean);
+	const globalLevel = key ? host?.thinkingByModel?.[key] : undefined;
+	const projectLevel = key && ws ? ws.thinkingByModel?.[key] : undefined;
+	const remembered: RememberScope = projectLevel ? "workspace" : globalLevel ? "global" : "default";
 	return useMemo(() => {
-		if (hasSession) return { levels: sessionLevels ?? NO_LEVELS, level: sessionLevel ?? "off" };
+		const hasProject = !!ws;
+		if (session) return { levels: session.availableThinkingLevels ?? NO_LEVELS, level: session.thinkingLevel ?? "off", remembered, hasProject, model };
 		const info = draftModel ? models.find((m) => m.provider === draftModel.provider && m.id === draftModel.id) : undefined;
 		const base = runtimes.find((r) => r.id === agent)?.capabilities.thinkingLevels ?? NO_LEVELS;
 		// xhigh and max are opt-in per gateway model (the Center's thinking cap). A runtime that lists fixed levels
@@ -566,18 +592,26 @@ function useEffort(): { levels: ThinkingLevel[]; level: ThinkingLevel } {
 		const opted = gateway?.models.find((m) => m.id === draftModel?.id);
 		const capped = !draftModel || gateway ? base.filter((l) => (l === "max" ? opted?.max : l === "xhigh" ? opted?.xhigh || opted?.max : true)) : base;
 		const levels = info?.thinkingLevels ?? capped;
-		const wanted = draftThinking ?? (preferred || "medium");
-		return { levels, level: levels.includes(wanted) ? wanted : (levels.includes("medium") ? "medium" : (levels[0] ?? "off")) };
-	}, [hasSession, sessionLevels, sessionLevel, draftModel, draftThinking, models, runtimes, agent, preferred, gateways]);
+		// The model's remembered level beats the plain setting, so a new chat does not fall back to the default.
+		const wanted = draftThinking ?? projectLevel ?? globalLevel ?? (host?.defaultThinking || "medium");
+		return { levels, level: levels.includes(wanted) ? wanted : (levels.includes("medium") ? "medium" : (levels[0] ?? "off")), remembered, hasProject, model };
+	}, [session, draftModel, draftThinking, projectLevel, globalLevel, remembered, ws, model, models, runtimes, agent, host, gateways]);
 }
 
 /** The thinking-effort slider; shown inside the model popover and in the expanded editor's effort popover. */
 function EffortSlider() {
 	const t = useT(M);
-	const { levels, level } = useEffort();
+	const { levels, level, remembered, hasProject, model } = useEffortState();
+	// A guest driving a shared chat may change nothing on the machine's settings.
+	const locked = settingsLocked(useSharedGrant(useStore((s) => s.session?.id)));
 	if (levels.length <= 1) return null;
 	const index = Math.max(levels.indexOf(level), 0);
 	const pos = (i: number) => (levels.length > 1 ? (i / (levels.length - 1)) * 100 : 0);
+	const scopes: { scope: RememberScope; label: string; disabled?: boolean; title?: string }[] = [
+		{ scope: "default", label: t("rememberDefault") },
+		{ scope: "global", label: t("rememberGlobal") },
+		{ scope: "workspace", label: t("rememberProject"), disabled: !hasProject && remembered !== "workspace", title: hasProject ? undefined : t("rememberNoProject") },
+	];
 	return (
 		<div>
 			<div className="flex items-baseline justify-between">
@@ -616,13 +650,34 @@ function EffortSlider() {
 					))}
 				</div>
 			</div>
+			{!locked && (
+			<div className="mt-4 flex flex-wrap items-center gap-1.5">
+				<span className="text-xs text-ink-500">{t("remember")}</span>
+				{scopes.map(({ scope, label, disabled, title }) => (
+					<button
+						key={scope}
+						type="button"
+						disabled={disabled || !model}
+						title={title}
+						onClick={() => void rememberThinking(level, scope)}
+						className={clsx(
+							"rounded-md px-1.5 py-0.5 text-xs transition-colors disabled:opacity-40",
+							remembered === scope ? "bg-ember-500/15 text-ember-200" : "text-ink-400 enabled:hover:bg-[rgb(var(--hair)/0.06)] enabled:hover:text-ink-100",
+						)}
+					>
+						{label}
+					</button>
+				))}
+			</div>
+			)}
+			{!locked && <p className="mt-1 text-xs text-ink-600">{t("rememberHint")}</p>}
 		</div>
 	);
 }
 
 function EffortPicker() {
 	const t = useT(M);
-	const { levels, level } = useEffort();
+	const { levels, level } = useEffortState();
 	const locked = settingsLocked(useSharedGrant(useStore((s) => s.session?.id)));
 	const { open, setOpen, ref } = usePopover();
 	if (levels.length <= 1) return null;
