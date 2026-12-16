@@ -24,6 +24,7 @@ import { samePath } from "../lib/spaces.ts";
 import { ComposerSheet, isSheetSendChord } from "./ComposerSheet.tsx";
 import { ContextLine, ContextMeter } from "./ContextMeter.tsx";
 import { PickerPanel } from "./PickerPanel.tsx";
+import { FloatingMenu } from "./FloatingMenu.tsx";
 import { ModePicker } from "./ModePicker.tsx";
 import { RunSettings } from "./RunSettings.tsx";
 import { RuntimeMenu } from "./RuntimeMenu.tsx";
