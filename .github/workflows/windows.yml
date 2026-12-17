@@ -1,12 +1,13 @@
 name: Windows-Release
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
+  # 如果想 push 到 main 就自动编，把下面这几行打开
+  # push:
+  #   branches: [main]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   # 打进 server bundle 里，用于 Bambao Center 握手
@@ -17,15 +18,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Tag matches app version
-        shell: bash
-        run: |
-          app=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
-          if [ "v$app" != "${GITHUB_REF_NAME}" ]; then
-            echo "tag ${GITHUB_REF_NAME} != tauri.conf.json version v$app" >&2
-            exit 1
-          fi
 
       - uses: pnpm/action-setup@v4
 
@@ -42,42 +34,22 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: Read release notes
-        id: notes
-        shell: bash
-        run: |
-          file=".github/release-notes/${GITHUB_REF_NAME}.md"
-          if [ -f "$file" ]; then
-            echo "Found $file"
-            {
-              echo "body<<__RELEASE_NOTES__"
-              cat "$file"
-              echo
-              echo "__RELEASE_NOTES__"
-            } >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::$file is missing; falling back to a generic body"
-            {
-              echo "body<<__RELEASE_NOTES__"
-              echo "See the assets below to download and install."
-              echo "__RELEASE_NOTES__"
-            } >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: tauri-apps/tauri-action@v0
+      - name: Build MSI
+        uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           NO_STRIP: "true"
         with:
           projectPath: apps/desktop
           tauriScript: pnpm tauri
-          # 只打 MSI，跳掉 NSIS
+          # 只打 MSI，跳掉 NSIS；不传 tagName 就不会建 release
           args: --config src-tauri/tauri.bundle.json --bundles msi --verbose
-          tagName: ${{ github.ref_name }}
-          releaseName: Bambao ${{ github.ref_name }}
-          releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          includeUpdaterJson: true
+
+      - name: Upload MSI as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bambao-windows-msi
+          path: apps/desktop/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 30
