@@ -1,0 +1,56 @@
+name: Windows-msi
+
+on:
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  BAMBAO_HANDSHAKE_SECRET: ${{ secrets.BAMBAO_HANDSHAKE_SECRET || 'fork-dev' }}
+
+jobs:
+  windows-msi:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Disable updater signing (fork has no signing key)
+        shell: pwsh
+        run: |
+          $cfg = @{ bundle = @{ createUpdaterArtifacts = $false } } | ConvertTo-Json -Depth 5
+          Set-Content -Path "${{ runner.temp }}\no-updater.json" -Value $cfg
+
+      - name: Build MSI
+        uses: tauri-apps/tauri-action@v0
+        env:
+          NO_STRIP: "true"
+        with:
+          projectPath: apps/desktop
+          tauriScript: pnpm tauri
+          args: --config src-tauri/tauri.bundle.json --config "${{ runner.temp }}\no-updater.json" --bundles msi --verbose
+
+      - name: Upload MSI as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-msi
+          path: apps/desktop/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 30
