@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # 打进 server bundle 里，用于 Bambao Center 握手
+  BAMBAO_HANDSHAKE_SECRET: ${{ secrets.BAMBAO_HANDSHAKE_SECRET }}
+
+jobs:
+  windows-msi:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches app version
+        shell: bash
+        run: |
+          app=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+          if [ "v$app" != "${GITHUB_REF_NAME}" ]; then
+            echo "tag ${GITHUB_REF_NAME} != tauri.conf.json version v$app" >&2
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Read release notes
+        id: notes
+        shell: bash
+        run: |
+          file=".github/release-notes/${GITHUB_REF_NAME}.md"
+          if [ -f "$file" ]; then
+            echo "Found $file"
+            {
+              echo "body<<__RELEASE_NOTES__"
+              cat "$file"
+              echo
+              echo "__RELEASE_NOTES__"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::$file is missing; falling back to a generic body"
+            {
+              echo "body<<__RELEASE_NOTES__"
+              echo "See the assets below to download and install."
+              echo "__RELEASE_NOTES__"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          NO_STRIP: "true"
+        with:
+          projectPath: apps/desktop
+          tauriScript: pnpm tauri
+          # 只打 MSI，跳掉 NSIS
+          args: --config src-tauri/tauri.bundle.json --bundles msi --verbose
+          tagName: ${{ github.ref_name }}
+          releaseName: Bambao ${{ github.ref_name }}
+          releaseBody: ${{ steps.notes.outputs.body }}
+          releaseDraft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          includeUpdaterJson: true
