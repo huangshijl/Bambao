@@ -1,8 +1,7 @@
-name: Windows-Release
+name: Windows-msi
 
 on:
   workflow_dispatch:
-  # 如果想 push 到 main 就自动编，把下面这几行打开
   # push:
   #   branches: [main]
 
@@ -10,8 +9,7 @@ permissions:
   contents: read
 
 env:
-  # 打进 server bundle 里，用于 Bambao Center 握手
-  BAMBAO_HANDSHAKE_SECRET: ${{ secrets.BAMBAO_HANDSHAKE_SECRET }}
+  BAMBAO_HANDSHAKE_SECRET: ${{ secrets.BAMBAO_HANDSHAKE_SECRET || 'fork-dev' }}
 
 jobs:
   windows-msi:
@@ -34,22 +32,25 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: Disable updater signing (fork has no signing key)
+        shell: pwsh
+        run: |
+          $cfg = @{ bundle = @{ createUpdaterArtifacts = $false } } | ConvertTo-Json -Depth 5
+          Set-Content -Path "${{ runner.temp }}\no-updater.json" -Value $cfg
+
       - name: Build MSI
         uses: tauri-apps/tauri-action@v0
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           NO_STRIP: "true"
         with:
           projectPath: apps/desktop
           tauriScript: pnpm tauri
-          # 只打 MSI，跳掉 NSIS；不传 tagName 就不会建 release
-          args: --config src-tauri/tauri.bundle.json --bundles msi --verbose
+          args: --config src-tauri/tauri.bundle.json --config "${{ runner.temp }}\no-updater.json" --bundles msi --verbose
 
       - name: Upload MSI as artifact
         uses: actions/upload-artifact@v4
         with:
-          name: bambao-windows-msi
+          name: Windows-msi
           path: apps/desktop/src-tauri/target/release/bundle/msi/*.msi
           if-no-files-found: error
           retention-days: 30
